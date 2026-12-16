@@ -1,0 +1,62 @@
+# Configuration for wc_record_experiment.py
+
+# --- File Paths ---
+paths:
+  # Base directory where all the well-specific folders will be created.
+  # In calibration mode (--run_mode calibration) the images are written directly
+  # into this folder (no subfolders) - use a new folder for each calibration.
+  # The wcal_ scripts read their input folder from here by default.
+  # Quick-check mode (--run_mode quick) writes into quickcheck_<date> inside this
+  # folder, unless quick.output_folder is set.
+  output_folder_base: "C:/wellcounter/popgrowth_20261104/"
+  
+  # Name of the detailed metadata log file created inside each well's folder.
+  log_filename: "metadata_log.csv"
+  
+  # Name of the high-level summary log for the entire experiment.
+  experiment_summary_log_filename: "experiment_summary_log.csv"
+
+# --- Acquisition Parameters ---
+acquisition:
+  # Duration of the image sequence recording for each well (in seconds).
+  duration_sec: 7
+  
+  # Frames per second; the camera is set to exactly this frame rate.
+  fps: 25.0
+  
+  # Camera exposure time in microseconds.
+  exposure_us: 15000
+
+# --- Output Settings ---
+output:
+  save_mode: sample3     # options: "full" (save all frames) | "sample3" (first, middle, last)
+  image_format: png      # enforced as png for reference frames
+  png_compression: 1     # 0-9 (lower = faster, larger files)
+  save_jpg: true         # if true, save all frames also as JPEG
+  jpg_quality: 85        # JPEG quality (1–100, higher = better/larger)
+  jpg_subfolder: jpg     # subfolder name for JPEG export
+
+# --- Calibration Mode (only used with --run_mode calibration) ---
+calibration:
+  # Positions visited during calibration: the full, uncompensated path over all
+  # wells, because the table drift builds up along the path (about -27 um in Y per
+  # visited well, measured 2026-11-04). Only well 6 is evaluated, and
+  # wcal_update_tablepositions.py adds its corrections to wellpositions_origins.csv
+  # (= the well-6 rows of this file).
+  positions_csv: "C:/CodeLab/wellcounter/code/wellpositions_all.csv"
+  settle_sec: 1.0        # wait after switching the light on before grabbing
+  discard_frames: 2      # frames thrown away before the one that is saved
+  log_filename: "calibration_log.csv"   # written into output_folder_base
+  # exposure_us: 15000   # optional; defaults to acquisition.exposure_us
+
+# --- Quick Check Mode (only used with --run_mode quick) ---
+quick:
+  # Positions visited; by default all drift-compensated well positions.
+  positions_csv: "C:/CodeLab/wellcounter/code/wellpositions_all_driftcompensated.csv"
+  # Folder for the images. Empty: a new folder quickcheck_<date> inside output_folder_base.
+  output_folder: ""
+  scale_percent: 25          # image size in % of the camera frame (100 = full size)
+  draw_reference: true       # draw the expected well outline (red circle) and the image center
+  reference_radius_px: 2200  # well radius in camera pixels (= wellplate.radius_px in wellcounter_config.yml)
+  log_filename: "quick_log.csv"   # written into the quick-check folder
+  # settle_sec, discard_frames, exposure_us: optional, same meaning as under calibration

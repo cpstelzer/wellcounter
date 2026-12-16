@@ -1,3 +1,7 @@
+male_analysis:
+  duration: 0.5
+  min_area: 105
+  threshold: 12
 motion:
   analysis_duration: 3
   max_search_distance: 20
@@ -18,18 +22,19 @@ outputs:
 particle_detection:
   background_is_dark: true
   default_particle_area: 500
-  filter_by_shape: false
+  filter_by_shape: true
   microorganism_blur: 5
-  microorganism_threshold: 8
-  min_microorganism_area: 300
+  microorganism_threshold: 24
+  min_microorganism_area: 210
   search_radius_factor: 2
   unsubtracted_threshold: 70
 system:
   image_height_px: 4504
   image_width_px: 4504
 wellplate:
-  auto_center_mask: false
-  create_mask: false
+  auto_center_mask: true
+  create_mask: true
   perfect_circle: true
   radius_px: 2200
+  radius_tolerance_percent: 10
   type: 6

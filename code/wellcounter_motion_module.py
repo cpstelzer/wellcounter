@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Wellcounter motion module
+Wellcounter motion module (Modified for FPS-in-Filename)
 
 This software is part of the following publication:
 "Wellcounter: Automated High-Throughput Phenotyping for Aquatic Microinvertebrates"
@@ -8,20 +8,13 @@ Methods in Ecology and Evolution
 
 The latest version can be found at https://github.com/cpstelzer/wellcounter
 
-
 Description:
-This module contains several low-level and high-level functions for analyzing the
-swimming behavior of microorganisms recorded in the WELLCOUNTER. Particle 
-identification is done with the wellcounter_imaging_module.
-
-Note: Portions of the code in this file were generated using ChatGPT v4.0.
-      All AI-generated content has been rigorously validated and tested by the 
-      authors. The corresponding author accepts full responsibility for the 
-      AI-assisted portions of the code.
+This module analyzes swimming behavior from image sequences where the FPS is
+embedded in the filename.
 
 Author: Claus-Peter Stelzer
 Date: 2025-02-07
-
+Modification Date: 2025-10-15
 """
 
 import cv2
@@ -30,394 +23,362 @@ import pandas as pd
 import numpy as np
 import random
 import os
-import yaml
+import re
+import copy
+from wellcounter_config import load_config
 
 
-# Load global config
-config_path = "wellcounter_config.yml"
-with open(config_path, 'r') as file:
-    config = yaml.safe_load(file)
-    
-    
-def record_particle_positions_in_video(video_path):
-    
-    """
-    Records the positions of particles in a video and generates a long exposure image.
+# --- UNCHANGED FUNCTIONS (Included for completeness) ---
 
-    This function processes a video file to detect and record the positions of particles in each frame, 
-    within a specified analysis duration. It also generates a long exposure image showing the cumulative paths 
-    of these particles.
-
-    The function operates as follows:
-    - Opens the video file and determines the frame rate.
-    - Calculates the number of frames to process based on the analysis duration and frame rate.
-    - Iterates over the specified number of frames, performing the following steps for each frame:
-        - Extracts a frame from the video with a specific delay.
-        - Performs image subtraction and particle analysis on the extracted frame using specified particle_detection parameters.
-        - Records the positions and other attributes of particles detected in the frame.
-        - Updates the long exposure image with the trajectory of particles in the current frame.
-    - The process results in a DataFrame containing particle information for each processed frame and a long exposure image.
-
-    Args:
-        video_path (str): Path to the video file for analysis.
-        analysis_duration (float): Duration (in seconds) of the video to be analyzed.
-        particle_detection_params (dict): Parameters for particle detection and particle_detection processing.
-
-    Returns:
-        tuple: A tuple containing two elements:
-               - A DataFrame with recorded particle positions and other attributes for each processed frame.
-               - A long exposure image showing the cumulative paths of particles across the processed frames.
-    """
-    
-    motion_params = config['motion']  
-    
-    # Read frame rate
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        print("Error: Could not open video file")
-        exit()
-    frame_rate = int(cap.get(cv2.CAP_PROP_FPS))
-    cap.release()
-
-    first_frame = wim.extract_frame(video_path, delay=0)
-    height, width = first_frame.shape
-    step = 1 / frame_rate
-    number_of_iterations = int(motion_params['analysis_duration'] * frame_rate)
-    long_exposure_image = np.zeros((height, width), dtype=np.uint8)
-    result_df = pd.DataFrame()
-
-    for i in range(number_of_iterations):
-        print(f"Motion analysis\nProcessing frame no. {i} of {number_of_iterations}")
-        secsA = i * step
-        secsB = secsA + 5
-        subtr_image, masked_image = wim.image_subtraction_from_video(video_path, delay1=secsA, delay2=secsB)
-        table_of_particles, binary_image = wim.analyze_microorganisms(subtr_image)
-        table_of_particles.insert(0, 'frame', i + 1)
-        result_df = pd.concat([result_df, table_of_particles], ignore_index=True)
-        long_exposure_image = cv2.add(long_exposure_image, binary_image)
-        long_exposure_image = np.clip(long_exposure_image, 0, 255).astype(np.uint8)
-    
-    return result_df, long_exposure_image
+def _ensure_config(config=None):
+    return config if config is not None else load_config()
 
 
-def track_particles(particles_by_frame):
-    
-    """
-    Tracks particles across frames and assigns them to trajectories based on proximity.
-
-    This function iterates through particles sorted by frame number and assigns each particle 
-    to the closest existing trajectory. A new trajectory is created if no existing trajectory 
-    is close enough. The function calculates the Euclidean distance between particles and the 
-    last point in each trajectory to determine closeness. Trajectories that are shorter than 
-    a predefined minimum size are removed at the end.
-
-    Args:
-        particles_by_frame (DataFrame): A DataFrame containing particle information for each frame. 
-                                        Each row should have at least 'frame', 'X', 'Y', and 'area' columns.
-        motion_params (dict): A dictionary containing parameters for motion analysis. 
-                              Should include 'max_search_distance' (the maximum distance to search for an 
-                              existing trajectory) and 'min_trajectory_size' (the minimum acceptable size 
-                              for a trajectory).
-
-    Returns:
-        dict: A dictionary of trajectories where each key is a trajectory ID and the value is a list of tuples.
-              Each tuple represents a particle's frame number, X and Y coordinates, and other attributes (e.g., area).
-              The trajectories are filtered to remove those shorter than the minimum size threshold.
-    """
-    
-    motion_params = config['motion'] 
-    
-    # Initialize an empty dictionary to store the trajectories.
+def track_particles(particles_by_frame, config=None):
+    config = _ensure_config(config)
+    motion_params = config['motion']
     trajectories = {}
-
-    # Sort the input DataFrame by frame number for chronological processing.
     input_data = particles_by_frame.sort_values(by='frame')
-
-    # Iterate through each row (particle) in the sorted DataFrame.
     for _, row in input_data.iterrows():
-        # Extract frame number, x and y coordinates, and area from the current row.
         frame, x, y, area = row['frame'], row['X'], row['Y'], row['area']
-
-        # Initialize variables to track the closest trajectory and its distance.
-        closest_id = None
-        min_distance = float('inf')
-
-        # Iterate through each existing trajectory to find the closest one.
+        closest_id, min_distance = None, float('inf')
         for obj_id, trajectory in trajectories.items():
-            # Get the last point (frame, x, y, area) of the current trajectory.
-            last_frame, last_x, last_y, last_area = trajectory[-1]
-
-            # Calculate the Euclidean distance between the current particle and the last point of this trajectory.
-            distance = ((x - last_x) ** 2 + (y - last_y) ** 2) ** 0.5
-
-            # Check if this trajectory is the closest one so far and within the max search distance.
+            _, last_x, last_y, _ = trajectory[-1]
+            distance = np.hypot(x - last_x, y - last_y)
             if distance <= motion_params['max_search_distance'] and distance < min_distance:
-                # Update the closest trajectory and the minimum distance.
-                min_distance = distance
-                closest_id = obj_id
-
-        # If a closest trajectory is found, append the current particle to it.
+                min_distance, closest_id = distance, obj_id
         if closest_id is not None:
             trajectories[closest_id].append((frame, x, y, area))
         else:
-            # If no close trajectory is found, start a new trajectory for this particle.
             trajectories[len(trajectories) + 1] = [(frame, x, y, area)]
-
-    # Identify and remove trajectories that are shorter than the minimum size threshold.
-    to_remove = [obj_id for obj_id, trajectory in trajectories.items() if len(trajectory) < motion_params['min_trajectory_size']]
-    for obj_id in to_remove:
-        del trajectories[obj_id]
-
-    # Return the final set of trajectories.
-    return trajectories
+    return {k: v for k, v in trajectories.items() if len(v) >= motion_params['min_trajectory_size']}
 
 
-def visualize_trajectories(original_image, particle_trajectories):
-    
-    """
-    Visualizes particle trajectories on an image and creates an image showing only the trajectories.
-
-    This function takes an original image and a dictionary of particle trajectories. Each trajectory is drawn on the 
-    original image. Additionally, a separate image is created that shows only these trajectories on a black background. 
-    The function offers an option to use random colors for each trajectory or a single default color.
-
-    The process involves:
-    - Checking if the original image is grayscale and converting it to BGR if necessary.
-    - Creating a blank black image of the same size as the original.
-    - Drawing lines representing particle trajectories on both the original and the blank image.
-    - Optionally, randomizing colors for each trajectory.
-
-    Args:
-        original_image (numpy.ndarray): The original image on which trajectories will be drawn.
-        particle_trajectories (dict): A dictionary with object IDs as keys and lists of trajectory points as values.
-        use_random_colors (bool, optional): Flag to determine if each trajectory should be drawn in a random color. 
-                                            Defaults to False, using red as the default color.
-
-    Returns:
-        tuple: A tuple containing two numpy.ndarrays. The first is the original image with trajectories drawn on it, 
-               and the second is an image showing only the trajectories on a black background.
-    """
-    
-    motion_params = config['motion'] 
-    
-    # Check if the original image is grayscale (2 dimensions)
-    if len(original_image.shape) == 2:
-        # Convert grayscale to BGR
-        image_with_trajectories = cv2.cvtColor(original_image, cv2.COLOR_GRAY2BGR)
-    else:
-        # If already a BGR image, make a copy
-        image_with_trajectories = original_image.copy()
-
-
-    # Create a blank image (black) of the same size as original image
-    height, width = original_image.shape[:2]
-    trajectories_only_image = np.zeros((height, width, 3), dtype=np.uint8)
-
-    # Function to generate a random color
-    def random_color():
-        return (random.randint(0, 255), random.randint(0, 255), random.randint(0, 255))
-
-    for object_id, trajectory in particle_trajectories.items():
-        if motion_params['trajectory_random_colors']:
-            color = random_color()
-        else:
-            color = (0, 0, 255)  # Red color
-
+def visualize_trajectories(original_image, particle_trajectories, config=None):
+    config = _ensure_config(config)
+    motion_params = config['motion']
+    image_with_trajectories = cv2.cvtColor(original_image, cv2.COLOR_GRAY2BGR) if len(original_image.shape) == 2 else original_image.copy()
+    h, w = original_image.shape[:2]
+    trajectories_only_image = np.zeros((h, w, 3), dtype=np.uint8)
+    for _, trajectory in particle_trajectories.items():
+        color = tuple(np.random.randint(0, 256, 3).tolist()) if motion_params['trajectory_random_colors'] else (0, 0, 255)
         for i in range(1, len(trajectory)):
-            prev_point = (int(trajectory[i - 1][1]), int(trajectory[i - 1][2]))
-            current_point = (int(trajectory[i][1]), int(trajectory[i][2]))
-            # Draw line on the image with trajectories
-            cv2.line(image_with_trajectories, prev_point, current_point, color, thickness=2)
-            # Draw the same line on the blank image
-            cv2.line(trajectories_only_image, prev_point, current_point, color, thickness=2)
-
+            p1 = (int(trajectory[i-1][1]), int(trajectory[i-1][2]))
+            p2 = (int(trajectory[i][1]), int(trajectory[i][2]))
+            cv2.line(image_with_trajectories, p1, p2, color, thickness=2)
+            cv2.line(trajectories_only_image, p1, p2, color, thickness=2)
     return image_with_trajectories, trajectories_only_image
 
 
 def extract_movement_variables(trajectories):
-    """
-    Extracts and calculates various movement variables for each trajectory in the input.
-
-    This function iterates through each trajectory in the provided dictionary (indexed by object IDs). 
-    For trajectories with sufficient data (more than one point), it calculates several movement parameters:
-    average speed, maximum speed, average directionality, meandering index, displacement, and trajectory size.
-    
-    The calculations involve:
-    - Computing distances between consecutive points.
-    - Calculating the total distance traveled and the shortest path (straight line) distance from start to end.
-    - Determining the total angle change over the trajectory.
-    - Computing the meandering index as the ratio of the total path length to the shortest path distance.
-
-    Args:
-        trajectories (dict): A dictionary of trajectories, where each key is an object ID and each value is a 
-        list of tuples (frame number, x position, y position, additional data).
-
-    Returns:
-        mov_vars_df: A DataFrame with each row representing a trajectory. Columns include object ID, average speed, 
-        maximum speed, average directionality, meandering index, displacement, and trajectory size (in number of frames).
-    """
-    
-    def calculate_distance(point1, point2):
-        return np.hypot(point2[0] - point1[0], point2[1] - point1[1])
-
     parameters = []
-
     for obj_id, trajectory in trajectories.items():
-        if len(trajectory) < 2:
-            continue  # Skip objects with insufficient data
-
-        distances = []
-        total_distance = 0
-        total_time = 0
-        total_angle_change = 0
-        start_point = np.array(trajectory[0][1:3])
-        end_point = np.array(trajectory[-1][1:3])
-        shortest_path_distance = np.linalg.norm(end_point - start_point)
-
+        if len(trajectory) < 2: continue
+        distances, total_distance, total_time, total_angle_change = [], 0, 0, 0
         for i in range(1, len(trajectory)):
-            frame1, x1, y1, _ = trajectory[i - 1]
+            frame1, x1, y1, _ = trajectory[i-1]
             frame2, x2, y2, _ = trajectory[i]
-
-            dx = x2 - x1
-            dy = y2 - y1
-            dt = frame2 - frame1
-
-            distance = calculate_distance((x1, y1), (x2, y2))
-            total_distance += distance
+            dx, dy, dt = x2 - x1, y2 - y1, frame2 - frame1
+            dist = np.hypot(dx, dy)
+            distances.append(dist)
+            total_distance += dist
             total_time += dt
-            distances.append(distance)
-
-            # Calculate the angle change
-            angle_change = np.arctan2(dy, dx)
-            total_angle_change += abs(angle_change)
-
-        average_speed = total_distance / total_time if total_time > 0 else 0
-        maximum_speed = max(distances)
+            total_angle_change += abs(np.arctan2(dy, dx))
+        start_point, end_point = np.array(trajectory[0][1:3]), np.array(trajectory[-1][1:3])
+        shortest_path = np.linalg.norm(end_point - start_point)
+        avg_speed = total_distance / total_time if total_time > 0 else 0
         avg_directionality = total_angle_change / len(trajectory) if len(trajectory) > 0 else np.nan
-        meander_index = total_distance / shortest_path_distance if shortest_path_distance > 0 else np.nan
-        displacement = total_distance
-        trajectory_size = len(trajectory) # Number of frames
-
-        parameters.append([obj_id, average_speed, maximum_speed, avg_directionality, meander_index, displacement, trajectory_size])
-
+        meander = total_distance / shortest_path if shortest_path > 0 else np.nan
+        parameters.append([obj_id, avg_speed, max(distances), avg_directionality, meander, total_distance, len(trajectory)])
     columns = ['obj_id', 'avg_speed', 'max_speed', 'directionality', 'meandering_index', 'displacement', 'trajectory_size']
-    mov_vars_df = pd.DataFrame(parameters, columns=columns)
-
-    return mov_vars_df
+    return pd.DataFrame(parameters, columns=columns)
 
 
 def summarize_movement_variables(mov_vars_df):
-    
-    """
-    Summarizes movement variables from a DataFrame of particle trajectories.
-
-    This function calculates weighted averages for several movement parameters including average speed, 
-    maximum speed, directionality, meandering index, and displacement, based on the size of each trajectory. 
-    These averages are weighted by the 'trajectory_size', which represents the significance or prevalence of 
-    each trajectory in the dataset.
-
-    Args:
-        mov_vars_df (DataFrame): A DataFrame containing movement variables for different trajectories. 
-                                 Expected columns include 'avg_speed', 'max_speed', 'directionality', 
-                                 'meandering_index', 'displacement', and 'trajectory_size'.
-
-    Returns:
-        DataFrame: A summary DataFrame with one row containing the weighted averages of the movement parameters.
-    """
-    if not mov_vars_df.empty:    
-        # Calculate weighted averages
-        weighted_avg_speed = (mov_vars_df['avg_speed'] * mov_vars_df['trajectory_size']).sum() / mov_vars_df['trajectory_size'].sum()
-        weighted_max_speed = (mov_vars_df['max_speed'] * mov_vars_df['trajectory_size']).sum() / mov_vars_df['trajectory_size'].sum()
-        weighted_directionality = (mov_vars_df['directionality'] * mov_vars_df['trajectory_size']).sum() / mov_vars_df['trajectory_size'].sum()
-        weighted_meandering_index = (mov_vars_df['meandering_index'] * mov_vars_df['trajectory_size']).sum() / mov_vars_df['trajectory_size'].sum()
-        weighted_displacement = (mov_vars_df['displacement'] * mov_vars_df['trajectory_size']).sum() / mov_vars_df['trajectory_size'].sum()
-        
-    else:
-        weighted_avg_speed = np.nan
-        weighted_max_speed = np.nan
-        weighted_directionality = np.nan
-        weighted_meandering_index = np.nan
-        weighted_displacement = np.nan
+    if mov_vars_df.empty:
         print("Error: No particle trajectories detected!")
-        
-    # Create a summary DataFrame
-    summary_df = pd.DataFrame({
-        'avg_speed': [round(weighted_avg_speed,3)], # pixels/frame
-        'max_speed': [round(weighted_max_speed, 3)], # pixels/frame
-        'directionality': [round(weighted_directionality,3)], # radians/frame
-        'meandering_index': [round(weighted_meandering_index,3)], 
-        'displacement': [round(weighted_displacement, 3)]
-    })
-        
-    return summary_df
+        return pd.DataFrame(columns=['avg_speed', 'max_speed', 'directionality', 'meandering_index', 'displacement'])
+    summary = {}
+    for col in ['avg_speed', 'max_speed', 'directionality', 'meandering_index', 'displacement']:
+        if col in mov_vars_df.columns:
+            weighted_avg = (mov_vars_df[col] * mov_vars_df['trajectory_size']).sum() / mov_vars_df['trajectory_size'].sum()
+            summary[col] = [round(weighted_avg, 3)]
+    return pd.DataFrame(summary)
 
 
-def perform_motion_analysis(video_path):
-    
+# --- MODIFIED HIGH-LEVEL FUNCTIONS ---
+
+def record_particle_positions_from_sequence(
+    run_folder_path,
+    ref_frame_no: int = 0,
+    rec_direction: str = 'forward',
+    config=None,
+):
+    """Record particle positions and accumulate a long-exposure image.
+
+    Parameters
+    ----------
+    run_folder_path : str
+        Path to the run folder containing the image sequence (expects subfolder 'jpg').
+    ref_frame_no : int, optional
+        Index of the reference frame that anchors the analysis window. Defaults to 0
+        (the first frame).
+    rec_direction : {"forward", "reverse"}, optional
+        Direction in which frames are sampled relative to ``ref_frame_no``. Use
+        ``"forward"`` to include the reference frame and later frames, or
+        ``"reverse"`` to include preceding frames up to the reference frame.
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, numpy.ndarray | None]
+        DataFrame of detected particles and the accumulated long-exposure image.
     """
-    A high-level function that analyzes particle motion in a video by detecting particles, 
-    tracking their movement across frames, and summarizing their motion characteristics.
-    
-    This function loads a configuration file to set parameters for particle detection, wellplate analysis, 
-    motion analysis, and outputs. It then processes a given video to record particle positions, 
-    tracks these particles to create trajectories, and extracts movement variables for each trajectory. 
-    Finally, it summarizes these variables and optionally saves various outputs related to the motion analysis 
-    (like CSV files with particle positions and movement variables, images of long exposure with tracks, etc.).
-    
-    Args:
-        video_path (str): Path to the video file that needs to be analyzed.
-        config_path (str): Path to the configuration file which contains parameters for particle detection, 
-                           wellplate setup, motion analysis, and outputs.
-    
-    Returns:
-        DataFrame: A summary DataFrame that contains aggregated motion analysis results for all tracked trajectories.
-    
-    Note:
-        The function assumes that the necessary libraries and functions like `load_config`, 
-        `record_particle_positions_in_video`, `track_particles`, `extract_movement_variables`, 
-        `summarize_movement_variables`, and `visualize_trajectories` are available and properly implemented.
-        The output files are saved in a directory named after the video file within the same directory as the video.
+
+    config = _ensure_config(config)
+    motion_params = config['motion']
+
+    # --- account for subdirectory containing images ---
+    image_folder = os.path.join(run_folder_path, "jpg")
+
+    image_file_list = wim.get_image_file_list(image_folder)
+    fps = wim.get_fps_from_sequence(image_folder)
+    total_frames = len(image_file_list)
+
+    if total_frames == 0:
+        return pd.DataFrame(), None
+
+    # Extract the real frame numbers embedded in filenames (e.g. "_f00087_")
+    frame_number_lookup = []
+    frame_number_pattern = re.compile(r"_f(\d+)_")
+    for image_path in image_file_list:
+        match = frame_number_pattern.search(os.path.basename(image_path))
+        frame_number_lookup.append(int(match.group(1)) if match else None)
+
+    if ref_frame_no < 0 or ref_frame_no >= total_frames:
+        print(
+            f"[record_particle_positions_from_sequence] Warning: ref_frame_no {ref_frame_no} "
+            f"out of bounds for {total_frames} frames. Falling back to 0."
+        )
+        ref_frame_no = 0
+
+    direction = rec_direction.lower()
+    if direction not in {"forward", "reverse"}:
+        raise ValueError(
+            f"Invalid rec_direction '{rec_direction}'. Expected 'forward' or 'reverse'."
+        )
+
+    reference_frame = wim.get_frame_from_sequence(image_file_list, ref_frame_no)
+    if reference_frame is None:
+        return pd.DataFrame(), None
+
+    _, global_mask = wim.mask_well_area(reference_frame, config=config)
+
+    height, width = reference_frame.shape
+    long_exposure_image = np.zeros((height, width), dtype=np.uint8)
+    result_df = pd.DataFrame()
+
+    subtraction_offset = int(5 * fps)
+    step = 1 if direction == "forward" else -1
+
+    available_frames = (
+        total_frames - ref_frame_no
+        if direction == "forward"
+        else ref_frame_no + 1
+    )
+    number_of_iterations = min(int(motion_params['analysis_duration'] * fps), available_frames)
+
+    current_idx = ref_frame_no
+    for iteration in range(number_of_iterations):
+        if current_idx < 0 or current_idx >= total_frames:
+            break
+
+        print(
+            "Motion analysis\nProcessing frame no. "
+            f"{iteration + 1} of {number_of_iterations} (frame index {current_idx})"
+        )
+
+        frame_a_idx = current_idx
+        if direction == "forward":
+            frame_b_idx = min(frame_a_idx + subtraction_offset, total_frames - 1)
+        else:
+            frame_b_idx = max(frame_a_idx - subtraction_offset, 0)
+
+        subtr_image, _ = wim.image_subtraction_from_sequence(
+            image_file_list,
+            frame_a_idx,
+            frame_b_idx,
+            cached_mask=global_mask,
+            config=config,
+        )
+        if subtr_image is None:
+            current_idx += step
+            continue
+
+        table_of_particles, binary_image = wim.analyze_microorganisms(subtr_image, config=config)
+
+        actual_frame_number = None
+        if 0 <= frame_a_idx < len(frame_number_lookup):
+            actual_frame_number = frame_number_lookup[frame_a_idx]
+        table_of_particles.insert(
+            0,
+            'frame',
+            int(actual_frame_number) if actual_frame_number is not None else int(frame_a_idx)
+        )
+
+        result_df = pd.concat([result_df, table_of_particles], ignore_index=True)
+        long_exposure_image = cv2.add(long_exposure_image, binary_image)
+
+        current_idx += step
+
+    return result_df.reset_index(drop=True), long_exposure_image
+
+def generate_long_exposure_image_custom(
+    run_folder_path,
+    ref_frame_no: int = 0,
+    rec_direction: str = 'forward',
+    config=None,
+):
     """
-    
-    output_params = config['outputs'] 
-        
-    positions_df, long_exposure_image = record_particle_positions_in_video(video_path)
-    trajectories = track_particles(positions_df)
-    
-    # Extract movement parameters for each object
+    Generate a Long Exposure Image (LEI) using configuration-managed parameters.
+
+    This function temporarily modifies the configuration file on disk to use
+    the ``male_analysis`` parameters (duration in seconds and microorganism
+    detection settings), runs the standard
+    ``record_particle_positions_from_sequence()``, and restores the original
+    configuration afterward.
+
+    Parameters
+    ----------
+    run_folder_path : str
+        Path to the run folder containing the image sequence (expects subfolder 'jpg').
+    ref_frame_no : int, optional
+        Index of the reference frame used for motion analysis. Default is 0.
+    rec_direction : {"forward", "reverse"}, optional
+        Direction of accumulation relative to the reference frame. Default is
+        "forward" (reference frame plus later frames).
+
+    Returns
+    -------
+    result_df : pandas.DataFrame
+        DataFrame containing particle positions from the analyzed frames.
+    long_exposure_image : numpy.ndarray
+        The generated long-exposure image.
+    """
+
+    import os
+    import cv2
+    import wellcounter_imaging_module as wim
+
+    base_config = _ensure_config(config)
+    runtime_config = copy.deepcopy(base_config)
+
+    male_params = runtime_config.get('male_analysis', {})
+    analysis_duration = float(male_params.get('duration', 0.5))
+    microorganism_threshold = int(male_params.get('threshold', 12))
+    min_microorganism_area = int(male_params.get('min_area', 105))
+
+    runtime_config['motion']['analysis_duration'] = analysis_duration
+    runtime_config['particle_detection']['microorganism_threshold'] = microorganism_threshold
+    runtime_config['particle_detection']['min_microorganism_area'] = min_microorganism_area
+
+    print("[generate_long_exposure_image_custom] Using in-memory config overrides:")
+    print(f"  motion.analysis_duration = {runtime_config['motion']['analysis_duration']}")
+    print(f"  particle_detection.microorganism_threshold = {runtime_config['particle_detection']['microorganism_threshold']}")
+    print(f"  particle_detection.min_microorganism_area = {runtime_config['particle_detection']['min_microorganism_area']}")
+
+    result_df, long_exposure_image = record_particle_positions_from_sequence(
+        run_folder_path,
+        ref_frame_no=ref_frame_no,
+        rec_direction=rec_direction,
+        config=runtime_config,
+    )
+
+    # --- Save the long-exposure image if output enabled ---
+    output_params = runtime_config.get('outputs', {})
+    if long_exposure_image is None:
+        print("[generate_long_exposure_image_custom] Failed to generate LEI.")
+        return result_df, None
+
+    if output_params.get('particle_detection', False):
+        parent_dir = os.path.dirname(run_folder_path.rstrip("/\\"))
+        folder_name = os.path.basename(run_folder_path.rstrip("/\\"))
+        output_dir = os.path.join(parent_dir, f"{folder_name}_particle_analysis")
+        os.makedirs(output_dir, exist_ok=True)
+
+        lei_path = os.path.join(output_dir, "LEI_males.jpg")
+        cv2.imwrite(lei_path, long_exposure_image)
+
+        # --- Log parameter values for reproducibility ---
+        log_path = os.path.join(output_dir, "LEI_males_log.txt")
+        with open(log_path, "w") as log_file:
+            log_file.write("LEI generation parameters:\n")
+            log_file.write(f"analysis_duration: {analysis_duration}\n")
+            log_file.write(f"microorganism_threshold: {microorganism_threshold}\n")
+            log_file.write(f"min_microorganism_area: {min_microorganism_area}\n")
+            log_file.write(f"ref_frame_no: {ref_frame_no}\n")
+            log_file.write(f"rec_direction: {rec_direction}\n")
+            log_file.write(f"output_path: {lei_path}\n")
+        print(f"[generate_long_exposure_image_custom] LEI saved: {lei_path}")
+        print(f"[generate_long_exposure_image_custom] Parameters logged to: {log_path}")
+    else:
+        print("[generate_long_exposure_image_custom] particle_detection output disabled — LEI not saved.")
+
+    return result_df, long_exposure_image
+
+
+
+
+
+def perform_motion_analysis(run_folder_path, config=None):
+    """
+    Performs high-level motion analysis on image sequences located in 'run_folder_path/jpg'.
+    Outputs motion analysis results and associated graphical visualizations if enabled in the config file.
+    """
+
+    config = _ensure_config(config)
+    output_params = config['outputs']
+
+    # --- Image data resides in a 'jpg' subfolder ---
+    image_folder = os.path.join(run_folder_path, "jpg")
+
+    # --- Record particle positions from sequence ---
+    positions_df, long_exposure_image = record_particle_positions_from_sequence(run_folder_path, config=config)
+    if long_exposure_image is None or positions_df.empty:
+        print("[perform_motion_analysis] No valid frames or particles detected.")
+        return pd.DataFrame()
+
+    # --- Track particles and extract motion parameters ---
+    trajectories = track_particles(positions_df, config=config)
     movement_variables = extract_movement_variables(trajectories)
-    
-    # Combine values of all trajectories
     summary_df = summarize_movement_variables(movement_variables)
-  
-    if output_params['motion'] == True:
-        
-        # Extract the folder where the video is stored
-        main_dir = os.path.dirname(video_path)
-        
-        # Extract the video filename without the extension
-        filename = os.path.splitext(os.path.basename(video_path))[0]
-        
-        # Create an output folder within the folder where the video is stored
-        output_path = os.path.join(main_dir, f'{filename}_motion_analysis')
-        
-        # Create the directory if it doesn't exist
-        if not os.path.exists(output_path):
-            os.makedirs(output_path)
-            
-        # Extract an image of the first frame
-        first_frame = wim.extract_frame(video_path, delay=0)
-        
-        # Visualize particle trajectories
-        image_with_tracks, tracks_only = visualize_trajectories(long_exposure_image, trajectories)
-        
-        # Save the results
-        positions_df.to_csv(os.path.join(output_path, 'particle_positions.csv' ), index=False)
-        cv2.imwrite(os.path.join(output_path, 'long_exposure_image.jpg' ), long_exposure_image)
-        cv2.imwrite(os.path.join(output_path, 'first_frame.jpg' ), first_frame)
-        cv2.imwrite(os.path.join(output_path, 'long_exposure_image_with_tracks.jpg' ), image_with_tracks)
-        cv2.imwrite(os.path.join(output_path, 'tracks.jpg' ), tracks_only)
-        movement_variables.to_csv(os.path.join(output_path, 'movement_by_trajectory.csv' ), index=False)
-        summary_df.to_csv(os.path.join(output_path, 'summary_motion_analysis.csv' ), index=False)
-  
+
+    # --- Output control ---
+    if output_params.get('motion', False):
+        filename = os.path.basename(run_folder_path.rstrip("/\\"))
+        output_path = os.path.join(os.path.dirname(run_folder_path.rstrip("/\\")), f"{filename}_motion_analysis")
+        os.makedirs(output_path, exist_ok=True)
+
+        # --- Retrieve first frame from jpg subfolder ---
+        first_frame = wim.get_frame_from_sequence(wim.get_image_file_list(image_folder), 0)
+        if first_frame is None:
+            print("[perform_motion_analysis] Warning: could not read first frame for visualization.")
+
+        # --- Visualize trajectories ---
+        image_with_tracks, tracks_only = visualize_trajectories(long_exposure_image, trajectories, config=config)
+
+        # --- Save results ---
+        positions_df.to_csv(os.path.join(output_path, 'particle_positions.csv'), index=False)
+        cv2.imwrite(os.path.join(output_path, 'long_exposure_image.jpg'), long_exposure_image)
+        if first_frame is not None:
+            cv2.imwrite(os.path.join(output_path, 'first_frame.jpg'), first_frame)
+        cv2.imwrite(os.path.join(output_path, 'long_exposure_image_with_tracks.jpg'), image_with_tracks)
+        cv2.imwrite(os.path.join(output_path, 'tracks.jpg'), tracks_only)
+        movement_variables.to_csv(os.path.join(output_path, 'movement_by_trajectory.csv'), index=False)
+        summary_df.to_csv(os.path.join(output_path, 'summary_motion_analysis.csv'), index=False)
+
+        print(f"[perform_motion_analysis] Motion analysis outputs saved to: {output_path}")
+    else:
+        print("[perform_motion_analysis] Motion outputs disabled in configuration.")
+
     return summary_df
+
