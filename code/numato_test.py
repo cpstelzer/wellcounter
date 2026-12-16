@@ -10,7 +10,7 @@ import serial
 import time
 
 # Set up the port and relay number
-portName = "COM4"  # Adjust if necessary
+portName = "COM5"  # Adjust if necessary
 relayNum = "1"     # Relay number to control
 
 # Open port for communication
