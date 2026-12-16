@@ -25,7 +25,7 @@ import random
 import os
 import re
 import copy
-from wellcounter_config import load_config
+from wellcounter_config import load_config, resolve_save_outputs, sample_output_dir
 
 
 # --- UNCHANGED FUNCTIONS (Included for completeness) ---
@@ -237,15 +237,18 @@ def generate_long_exposure_image_custom(
     ref_frame_no: int = 0,
     rec_direction: str = 'forward',
     config=None,
+    *,
+    save_outputs=None,
+    output_dir=None,
 ):
     """
     Generate a Long Exposure Image (LEI) using configuration-managed parameters.
 
-    This function temporarily modifies the configuration file on disk to use
-    the ``male_analysis`` parameters (duration in seconds and microorganism
-    detection settings), runs the standard
-    ``record_particle_positions_from_sequence()``, and restores the original
-    configuration afterward.
+    Older copy of ``wellcounter_male_module.generate_long_exposure_image_custom``
+    (the pipeline uses that one). Runs ``record_particle_positions_from_sequence()``
+    on an in-memory copy of the configuration with the ``male_analysis``
+    parameters; the configuration file is not changed. ``save_outputs`` and
+    ``output_dir`` work as in the imaging module.
 
     Parameters
     ----------
@@ -294,15 +297,12 @@ def generate_long_exposure_image_custom(
     )
 
     # --- Save the long-exposure image if output enabled ---
-    output_params = runtime_config.get('outputs', {})
     if long_exposure_image is None:
         print("[generate_long_exposure_image_custom] Failed to generate LEI.")
         return result_df, None
 
-    if output_params.get('particle_detection', False):
-        parent_dir = os.path.dirname(run_folder_path.rstrip("/\\"))
-        folder_name = os.path.basename(run_folder_path.rstrip("/\\"))
-        output_dir = os.path.join(parent_dir, f"{folder_name}_particle_analysis")
+    if resolve_save_outputs(runtime_config, save_outputs):
+        output_dir = sample_output_dir(run_folder_path, output_dir)
         os.makedirs(output_dir, exist_ok=True)
 
         lei_path = os.path.join(output_dir, "LEI_males.jpg")
@@ -329,14 +329,18 @@ def generate_long_exposure_image_custom(
 
 
 
-def perform_motion_analysis(run_folder_path, config=None):
+def perform_motion_analysis(run_folder_path, config=None, *, output_dir=None, save_outputs=None):
     """
     Performs high-level motion analysis on image sequences located in 'run_folder_path/jpg'.
     Outputs motion analysis results and associated graphical visualizations if enabled in the config file.
+
+    output_dir: folder for the motion output files. Default: ``<sample>_motion_analysis``
+    next to the sample folder.
+    save_outputs: write output files (True/False). Default (None): follow
+    ``outputs.motion`` in the configuration.
     """
 
     config = _ensure_config(config)
-    output_params = config['outputs']
 
     # --- Image data resides in a 'jpg' subfolder ---
     image_folder = os.path.join(run_folder_path, "jpg")
@@ -353,9 +357,8 @@ def perform_motion_analysis(run_folder_path, config=None):
     summary_df = summarize_movement_variables(movement_variables)
 
     # --- Output control ---
-    if output_params.get('motion', False):
-        filename = os.path.basename(run_folder_path.rstrip("/\\"))
-        output_path = os.path.join(os.path.dirname(run_folder_path.rstrip("/\\")), f"{filename}_motion_analysis")
+    if resolve_save_outputs(config, save_outputs, key='motion'):
+        output_path = sample_output_dir(run_folder_path, output_dir, suffix="motion_analysis")
         os.makedirs(output_path, exist_ok=True)
 
         # --- Retrieve first frame from jpg subfolder ---
