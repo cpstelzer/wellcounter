@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover - optional dependency in legacy environm
 import wellcounter_motion_module as wmm
 import wellcounter_imaging_module as wim
 import copy
-from wellcounter_config import load_config
+from wellcounter_config import load_config, resolve_save_outputs, sample_output_dir
 
 
 def _ensure_config(config=None):
@@ -49,14 +49,17 @@ def generate_long_exposure_image_custom(
     ref_frame_no: int = 0,
     rec_direction: str = 'forward',
     config=None,
+    *,
+    save_outputs: Optional[bool] = None,
+    output_dir=None,
 ):
     """
     Generate a Long Exposure Image (LEI) using configuration-managed parameters.
 
-    The function temporarily modifies the configuration file on disk to use
-    the ``male_analysis`` values (duration in seconds plus particle detection
-    settings), runs the standard ``record_particle_positions_from_sequence``
-    routine, and restores the original configuration afterward.
+    The function runs the standard ``record_particle_positions_from_sequence``
+    routine on an in-memory copy of the configuration in which the
+    ``male_analysis`` values (duration in seconds plus particle detection
+    settings) replace the normal ones. The configuration file is not changed.
 
     Parameters
     ----------
@@ -67,6 +70,12 @@ def generate_long_exposure_image_custom(
     rec_direction : {"forward", "reverse"}, optional
         Direction of accumulation relative to the reference frame. Default is
         "forward" (reference frame plus later frames).
+    save_outputs : bool, optional
+        Write the parameter log. Default (None): follow
+        ``outputs.particle_detection`` in the configuration.
+    output_dir : str, optional
+        Folder for output files. Default: ``<sample>_particle_analysis`` next
+        to the sample folder.
 
     Returns
     -------
@@ -101,17 +110,14 @@ def generate_long_exposure_image_custom(
     )
 
     # --- Save the long-exposure image if output enabled ---
-    output_params = runtime_config.get('outputs', {})
     if long_exposure_image is None:
         print("[generate_long_exposure_image_custom] Failed to generate LEI.")
         return result_df, None
 
     frame_suffix = f"_frame{int(ref_frame_no)}"
 
-    if output_params.get('particle_detection', False):
-        parent_dir = os.path.dirname(run_folder_path.rstrip("/\\"))
-        folder_name = os.path.basename(run_folder_path.rstrip("/\\"))
-        output_dir = os.path.join(parent_dir, f"{folder_name}_particle_analysis")
+    if resolve_save_outputs(runtime_config, save_outputs):
+        output_dir = sample_output_dir(run_folder_path, output_dir)
         os.makedirs(output_dir, exist_ok=True)
 
         lei_path = os.path.join(output_dir, f"LEI_males{frame_suffix}.jpg")
@@ -1002,6 +1008,8 @@ def analyze_long_exposure_particles_advanced(
     *,
     defer_collage: bool = False,
     config=None,
+    save_outputs: Optional[bool] = None,
+    output_dir=None,
 ):
     """
     Advanced morphological analysis of binary long-exposure images (LEI),
@@ -1031,6 +1039,12 @@ def analyze_long_exposure_particles_advanced(
         the function stores the rendering context in ``DataFrame.attrs`` so the
         caller can generate the collage after additional annotations (for
         example ``body_lengths_traveled``) have been computed.
+    save_outputs : bool, optional
+        Write diagnostic images. Default (None): follow
+        ``outputs.particle_detection`` in the configuration.
+    output_dir : str, optional
+        Folder for output files. Default: ``<sample>_particle_analysis`` next
+        to the sample folder.
 
     Returns
     -------
@@ -1056,16 +1070,15 @@ def analyze_long_exposure_particles_advanced(
         resolved_ref_frame_no = 0
 
     # --- Load config ---
-    try:
-        loaded_config = _ensure_config(config)
-        save_outputs = bool(loaded_config.get("outputs", {}).get("particle_detection", False))
-    except Exception:
-        save_outputs = False
+    if save_outputs is None:
+        try:
+            save_outputs = resolve_save_outputs(_ensure_config(config))
+        except Exception:
+            save_outputs = False
+    save_outputs = bool(save_outputs)
 
     # --- Output directory (same as imaging module) ---
-    parent_dir = os.path.dirname(run_folder_path.rstrip("/\\"))
-    folder_name = os.path.basename(run_folder_path.rstrip("/\\"))
-    output_dir = os.path.join(parent_dir, f"{folder_name}_particle_analysis")
+    output_dir = sample_output_dir(run_folder_path, output_dir)
     if save_outputs:
         os.makedirs(output_dir, exist_ok=True)
 
@@ -1261,6 +1274,7 @@ def run_male_analysis(
     collage_metric: str = "centerline_mean_width",
     save_outputs: Optional[bool] = None,
     config=None,
+    output_dir=None,
 ):
     """Execute the full male-trace analysis workflow for a single sample.
 
@@ -1286,7 +1300,10 @@ def run_male_analysis(
     save_outputs : bool, optional
         When ``None`` (default) the flag follows the ``particle_detection``
         output toggle from ``wellcounter_config.yml``. A boolean overrides the
-        configuration-driven behaviour.
+        configuration-driven behaviour for all steps of the male analysis.
+    output_dir : str, optional
+        Folder for output files. Default: ``<sample>_particle_analysis`` next
+        to the sample folder.
 
     Returns
     -------
@@ -1296,11 +1313,21 @@ def run_male_analysis(
         helpers, with ``merged_df`` already cleaned and augmented.
     """
 
+    if save_outputs is None:
+        try:
+            save_outputs_flag = resolve_save_outputs(_ensure_config(config))
+        except Exception:
+            save_outputs_flag = False
+    else:
+        save_outputs_flag = bool(save_outputs)
+
     positions_df, long_exposure_image = generate_long_exposure_image_custom(
         run_folder_path,
         ref_frame_no,
         rec_direction,
         config=config,
+        save_outputs=save_outputs_flag,
+        output_dir=output_dir,
     )
 
     if long_exposure_image is None or positions_df is None:
@@ -1314,6 +1341,8 @@ def run_male_analysis(
         ref_frame_no=ref_frame_no,
         defer_collage=True,
         config=config,
+        save_outputs=save_outputs_flag,
+        output_dir=output_dir,
     )
 
     merged_df, assignments_df = match_long_exposure_traces_to_reference_particles(
@@ -1356,19 +1385,8 @@ def run_male_analysis(
             maledetect_df.attrs["collage_context"] = collage_context
         maledetect_df["body_lengths_traveled"] = maledetect_df["particle_id"].map(body_lengths_map)
 
-    if save_outputs is None:
-        try:
-            resolved_config = _ensure_config(config)
-            save_outputs_flag = bool(resolved_config.get("outputs", {}).get("particle_detection", False))
-        except Exception:
-            save_outputs_flag = False
-    else:
-        save_outputs_flag = bool(save_outputs)
-
     if save_outputs_flag:
-        parent_dir = os.path.dirname(run_folder_path.rstrip("/\\"))
-        folder_name = os.path.basename(run_folder_path.rstrip("/\\"))
-        output_dir = os.path.join(parent_dir, f"{folder_name}_particle_analysis")
+        output_dir = sample_output_dir(run_folder_path, output_dir)
         os.makedirs(output_dir, exist_ok=True)
         frame_suffix = f"_frame{int(ref_frame_no)}"
         merged_path = os.path.join(output_dir, f"merged_df{frame_suffix}.csv")
@@ -1402,6 +1420,7 @@ def count_males(
     reference_indices: Optional[list[int]] = None,
     reference_frame_numbers: Optional[list[int]] = None,
     config=None,
+    output_dir=None,
 ):
     """High-level controller that samples three reference frames for male detection.
 
@@ -1416,6 +1435,9 @@ def count_males(
     save_outputs : bool, optional
         Overrides the configuration-driven output toggle when provided. When
         ``None`` (default) the behaviour follows the underlying configuration.
+    output_dir : str, optional
+        Folder for output files. Default: ``<sample>_particle_analysis`` next
+        to the sample folder.
 
     Returns
     -------
@@ -1615,6 +1637,7 @@ def count_males(
             collage_metric=collage_metric,
             save_outputs=save_outputs,
             config=config,
+            output_dir=output_dir,
         )
 
         merged_df = (

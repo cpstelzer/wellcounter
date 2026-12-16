@@ -33,7 +33,7 @@ from skimage.morphology import skeletonize
 from skimage.measure import label, regionprops
 from math import pi
 from typing import Optional
-from wellcounter_config import load_config
+from wellcounter_config import load_config, resolve_save_outputs, sample_output_dir
 
 # print(f"[DEBUG] Executing imaging module from: {__file__}", flush=True)
 
@@ -638,6 +638,8 @@ def count_particles(
     reference_frame_numbers=None,
     dataset_type=None,
     config=None,
+    output_dir=None,
+    save_outputs: Optional[bool] = None,
 ):
     """
     Top-level controller. This version implements the "temporal sampling" method
@@ -646,6 +648,11 @@ def count_particles(
     points. The final metrics are an average of these three independent samples.
     The robust engineering of the 'experimental' script (image sequence input,
     error handling) is retained.
+
+    output_dir: folder for this sample's output files. Default: a folder
+    ``<sample>_particle_analysis`` next to the sample folder.
+    save_outputs: write output files (True/False). Default (None): follow
+    ``outputs.particle_detection`` in the configuration.
     """
     image_dir = resolve_image_directory(run_folder_path)
     image_file_list = get_image_file_list(image_dir)
@@ -774,12 +781,11 @@ def count_particles(
         _, global_mask = mask_well_area(first_frame, config=config)
 
     # --- Define output folder path (but don't create it yet) ---
-    parent_dir = os.path.dirname(run_folder_path.rstrip("/\\"))
     folder_name = os.path.basename(run_folder_path.rstrip("/\\"))
-    output_dir = os.path.join(parent_dir, f"{folder_name}_particle_analysis")
+    output_dir = sample_output_dir(run_folder_path, output_dir)
 
     config = _ensure_config(config)
-    save_outputs = bool(config['outputs'].get('particle_detection', False))
+    save_outputs = resolve_save_outputs(config, save_outputs)
 
     if save_outputs:
         os.makedirs(output_dir, exist_ok=True)
@@ -810,8 +816,6 @@ def count_particles(
 
         # Merge the two subtraction results
         merged_subs = compare_detected_particles(df_sub1, df_sub2, config=config)
-
-        save_outputs = bool(config['outputs'].get('particle_detection', False))
 
         # Analyze unsubtracted reference frame and compare
         ref_frame = get_frame_from_sequence(image_file_list, ref_idx)
@@ -907,8 +911,6 @@ def count_particles(
     summary_df = pd.DataFrame({'avg_particles': [avg_particles], 'median_particle_size': [median_area], 'spatial_nni': [nni]})
 
     # --- Output control ---
-    save_outputs = bool(config['outputs'].get('particle_detection', False))
-
     if save_outputs:
         os.makedirs(output_dir, exist_ok=True)
 
@@ -1012,8 +1014,18 @@ def count_complete(
     save_male_outputs: Optional[bool] = None,
     include_debug_tables: bool = False,
     config=None,
+    output_dir=None,
+    save_outputs: Optional[bool] = None,
 ):
-    """Run an integrated particle and male analysis with combined reporting."""
+    """Run an integrated particle and male analysis with combined reporting.
+
+    output_dir: folder for all of this sample's output files (particle, male
+    and overlay images, tables). Default: ``<sample>_particle_analysis`` next
+    to the sample folder.
+    save_outputs: write output files (True/False). Default (None): follow
+    ``outputs.particle_detection`` in the configuration. ``save_male_outputs``
+    overrides it for the male analysis only.
+    """
 
     (
         dataset_type,
@@ -1030,7 +1042,8 @@ def count_complete(
         include_debug_tables = debug_env.lower() in {"1", "true", "yes", "on"}
 
     config = _ensure_config(config)
-    outputs_enabled = bool(config.get('outputs', {}).get('particle_detection', False))
+    outputs_enabled = resolve_save_outputs(config, save_outputs)
+    male_outputs_enabled = outputs_enabled if save_male_outputs is None else bool(save_male_outputs)
 
     image_file_list = []
     analysis_dir = None
@@ -1038,9 +1051,7 @@ def count_complete(
         image_dir = resolve_image_directory(run_folder_path)
         image_file_list = get_image_file_list(image_dir)
 
-        parent_dir = os.path.dirname(run_folder_path.rstrip("/\\"))
-        folder_name = os.path.basename(run_folder_path.rstrip("/\\"))
-        analysis_dir = os.path.join(parent_dir, f"{folder_name}_particle_analysis")
+        analysis_dir = sample_output_dir(run_folder_path, output_dir)
         os.makedirs(analysis_dir, exist_ok=True)
 
     summary_df, all_particles = count_particles(
@@ -1049,6 +1060,8 @@ def count_complete(
         reference_frame_numbers=reference_frame_numbers,
         dataset_type=dataset_type,
         config=config,
+        output_dir=output_dir,
+        save_outputs=outputs_enabled,
     )
 
     from wellcounter_male_module import count_males
@@ -1056,10 +1069,11 @@ def count_complete(
     simplified_combined, _ = count_males(
         run_folder_path,
         collage_metric=collage_metric,
-        save_outputs=save_male_outputs,
+        save_outputs=male_outputs_enabled,
         reference_indices=reference_indices,
         reference_frame_numbers=reference_frame_numbers,
         config=config,
+        output_dir=output_dir,
     )
 
     def normalize_frame_value(value, fallback):
