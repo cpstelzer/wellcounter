@@ -38,7 +38,7 @@ conda activate wellcount6_pi
 ### 3. Data Acquisition & Analysis
 - **Automated Imaging**: The `wc_record_experiment.py` script controls the Wellcounter for video acquisition.
 - **Image Analysis**: The `wc_analyze_one_sample.py` script detects and quantifies microorganisms in a recorded movie.
-- **Experiment Analysis**: The `wc_analyze_experiment.py` script analyzes all samples of an experiment, on a PC or on an HPC cluster (one SLURM job per date via `start_wc_analyse.sh`). Each run gets its own folder outside the raw data (`<analysis root>/<experiment>/<run name>/`) with the results per date, logs, a record of code version and settings (`run_info.yml`), and optionally images for all or every N-th sample.
+- **Experiment Analysis**: The `wc_analyze_experiment.py` script analyzes all samples of an experiment, on a PC or on an HPC cluster (one SLURM job per date via `start_wc_analyse.sh`). Each run gets its own folder outside the raw data, with the results per date, logs and a record of code version and settings. How to run it, and how to use the optional treatments file: [code/experiment_analysis.md](code/experiment_analysis.md).
 - **Motion Analysis**: The motion module tracks swimming behavior over time.
 - **Optimization Module**: Fine-tunes imaging parameters using a training dataset.
 

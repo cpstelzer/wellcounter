@@ -34,20 +34,22 @@ Options:
     --run-name NAME     Default: <today>_<git commit>. A run with an existing name
                         continues where it stopped (samples already in the results are
                         skipped), but only with the same code and settings.
-    --treatments FILE   Default: the *treatments.csv in the experiment folder. Without
-                        one, every sample folder is analyzed.
+    --treatments FILE   Default: the *treatments.csv in the experiment folder (optional;
+                        without one, every sample folder is analyzed). It needs the
+                        columns batch, plate and well, one row per well.
     --images MODE       none (default), all, or a number N: images for every N-th
                         sample of each date (for spot checks of large runs).
 
 The analysis settings come from wellcounter_config.yml next to this script. Its
 "outputs" section is not used here: --images decides which samples get images.
+Step-by-step instructions for a PC and the HPC: experiment_analysis.md.
 
 Example (local):
     python wc_analyze_experiment.py D:/wellcounter/popgrowth_20251022 --analysis-root C:/wellcounter/analysis --images 20
 
 Author: Claus-Peter Stelzer
 Date: 2025-02-07
-Modification Date: 2026-12-16 (run folders outside the raw data; one script for PC and HPC)
+Modification Date: 2026-12-18 (checks of the treatments file)
 """
 
 import argparse
@@ -134,6 +136,57 @@ def find_treatments_file(experiment_dir, explicit=None):
     if len(matches) > 1:
         raise SystemExit(f"Several treatment files in {experiment_dir}: {matches}. Choose one with --treatments.")
     return os.path.join(experiment_dir, matches[0]) if matches else None
+
+
+KEY_COLUMNS = ["batch", "plate", "well"]
+
+
+def read_treatments(path):
+    """Read and check the treatments file; stop with a clear message if it cannot be used.
+
+    Comma- or semicolon-separated (German Excel saves with semicolons), one row
+    per well, whole numbers in batch, plate and well (column names in any case).
+    A column named "date" is kept as "treatment_date": the date in the results
+    always comes from the sample folders.
+    """
+    import pandas as pd
+
+    name = os.path.basename(path)
+    with open(path, encoding="utf-8-sig", errors="replace") as handle:
+        header = handle.readline()
+    sep = ";" if header.count(";") > header.count(",") else ","
+    table = pd.read_csv(path, sep=sep, encoding="utf-8-sig")
+    table.columns = [str(c).strip().lower() if str(c).strip().lower() in KEY_COLUMNS + ["date"] else str(c).strip()
+                     for c in table.columns]
+
+    missing = [c for c in KEY_COLUMNS if c not in table.columns]
+    if missing:
+        raise SystemExit(f"{name} lacks the columns {missing} (columns found: {list(table.columns)}).")
+
+    problems = []
+    for col in KEY_COLUMNS:
+        values = pd.to_numeric(table[col].astype(str).str.strip(), errors="coerce")
+        bad = values.isna() | (values != values.round())
+        problems += [(i + 2, col, "empty" if pd.isna(table.at[i, col]) else f"'{table.at[i, col]}'")
+                     for i in table.index[bad]]
+        table[col] = values
+    if problems:
+        listed = ", ".join(f"row {row} {col} {value}" for row, col, value in sorted(problems)[:10])
+        raise SystemExit(f"{name}: batch, plate and well must be whole numbers in every row (row 1 = header). "
+                         f"Problems: {listed}{' ...' if len(problems) > 10 else ''}")
+    table[KEY_COLUMNS] = table[KEY_COLUMNS].astype(int)
+
+    duplicated = table[table.duplicated(KEY_COLUMNS, keep=False)]
+    if not duplicated.empty:
+        wells = sorted(set(map(tuple, duplicated[KEY_COLUMNS].to_numpy().tolist())))
+        listed = ", ".join(f"batch {b} plate {p} well {w}" for b, p, w in wells[:10])
+        raise SystemExit(f"{name}: wells listed more than once: {listed}{' ...' if len(wells) > 10 else ''}")
+
+    if "date" in table.columns:
+        print(f"Note: column 'date' of {name} is saved as 'treatment_date'; "
+              "the date in the results comes from the sample folders.")
+        table = table.rename(columns={"date": "treatment_date"})
+    return table
 
 
 def samples_for_date(date, folders, treatments):
@@ -313,7 +366,6 @@ def main(argv=None):
     # The modules read wellcounter_config.yml from the current folder: use the one next to this script.
     os.chdir(CODE_DIR)
     sys.path.insert(0, CODE_DIR)
-    import pandas as pd
     from wellcounter_config import load_config
 
     config = load_config()
@@ -329,12 +381,7 @@ def main(argv=None):
             print(f"Warning: no sample folders for date {date}.")
 
     treatments_file = find_treatments_file(args.experiment_dir, args.treatments)
-    treatments = None
-    if treatments_file:
-        treatments = pd.read_csv(treatments_file)
-        missing_cols = {"batch", "plate", "well"} - set(treatments.columns)
-        if missing_cols:
-            raise SystemExit(f"{treatments_file} lacks the columns {sorted(missing_cols)}.")
+    treatments = read_treatments(treatments_file) if treatments_file else None
 
     code = code_identity()
     run_name = args.run_name or f"{dt.date.today():%Y%m%d}_{code['git_commit'] or code['hash'][:7]}" + (
